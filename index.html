@@ -328,7 +328,7 @@ function rDocumente(el){
       <label>Data început<input type="date" id="dS"></label>
       <label>Data sfârșit<input type="date" id="dF" title="Pentru o singură zi, completează doar una dintre date"></label>
       <label>Nr. ore motivate<input type="number" id="dO" min="0" inputmode="numeric" placeholder="poate rămâne gol"></label>
-      <div class="row"><button class="btn" id="dAdd">${ed?'Salvează modificările':'Adaugă'}</button>${ed?'<button class="btn sec" id="dCancel">Renunță</button>':''}</div>
+      <div class="row"><button class="btn" id="dAdd">${ed?'Salvează modificările':'Adaugă'}</button>${ed?'<button class="btn sec" id="dCancel">Renunță</button>':'<button class="btn sec" id="dScan" title="Documentele deja scanate și salvate în aplicația Scan">🔗 Adu din Scan</button>'}</div>
     </div><p class="muted" style="margin:8px 0 0">Scutire de o singură zi: completează doar una dintre date (început sau sfârșit) — se socotește 1 zi. Poți înregistra documentul și <b>fără nr. de înregistrare sau fără ore</b> — apare cu <span class="lipsa">roșu</span> până îl completezi (apeși „Modifică”).</p><div id="dMsg"></div></div>
   <div class="card"><h2>Jurnal documente</h2>
     <div class="row noprint" style="margin-bottom:10px">
@@ -345,12 +345,13 @@ function rDocumente(el){
     f.querySelector('#dN').value=ed.nr||'';f.querySelector('#dS').value=ed.start||'';f.querySelector('#dF').value=ed.end||'';f.querySelector('#dO').value=num(ed.ore)?ed.ore:'';
     f.querySelector('#dCancel').onclick=()=>{editId=null;render()};}
   el.querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>{editId=b.dataset.ed;render();document.getElementById('dForm').scrollIntoView({behavior:'smooth'})});
+  {const b=el.querySelector('#dScan');if(b)b.onclick=aduDinScan}
   el.querySelector('#dAdd').onclick=()=>{
     const d={id:ed?ed.id:uid(),elevId:el.querySelector('#dE').value,luna:el.querySelector('#dL').value,tip:el.querySelector('#dT').value,
       nr:el.querySelector('#dN').value.trim(),start:el.querySelector('#dS').value,end:el.querySelector('#dF').value,ore:num(el.querySelector('#dO').value)};
     if(!d.start&&d.end)d.start=d.end;if(d.start&&!d.end)d.end=d.start;
     if(d.start&&d.end&&d.end<d.start){el.querySelector('#dMsg').innerHTML='<div class="alert bad">Data de sfârșit e înaintea celei de început.</div>';return}
-    if(ed){d.pagini=ed.pagini||[];d.trimis=ed.trimis||[];S.docs[S.docs.findIndex(x=>x.id===ed.id)]=d;editId=null}else{d.pagini=[];d.trimis=[];S.docs.push(d)}save();
+    if(ed){d.pagini=ed.pagini||[];d.trimis=ed.trimis||[];if(ed.dinScanDoc)d.dinScanDoc=ed.dinScanDoc;S.docs[S.docs.findIndex(x=>x.id===ed.id)]=d;editId=null}else{d.pagini=[];d.trimis=[];S.docs.push(d)}save();
     let warn='';
     if(d.tip==='Cerere'){const c=cereriAn(d.elevId),L2=S.settings.limitaCereri;if(c>L2)warn=`<div class="alert bad">Atenție: elevul are acum ${oreTxt(c)} motivate pe cereri în acest an școlar (limita ${L2}).</div>`;else if(c>=L2*0.75)warn=`<div class="alert warn">Elevul are ${oreTxt(c)} pe cereri în acest an școlar; mai poate motiva ${oreTxt(L2-c)}.</div>`}
     const keepE=d.elevId,keepL=d.luna;render();
@@ -1203,6 +1204,93 @@ async function importaDinScan(col,x,par,ctrl){
   // o scot din Scan (pagină nesalvată), ca să nu rămână acolo
   try{const b=FB.db.batch();b.set(col.doc('scanp_'+x.id),{k:'scanp',id:x.id,sters:true,m:Date.now(),dev:'absente-lunare'});
     for(let j=0;j<n;j++)b.delete(col.doc(`scanb_${x.id}_${j}`));await b.commit()}catch(e){console.warn('stergere din Scan',e)}
+}
+
+/* ---------- ADU DIN SCAN: documentele deja scanate și salvate în aplicația Scan ----------
+   Citesc din cont documentele salvate în Scan (elev, tip, perioadă, pagini) și le potrivesc cu jurnalul:
+   același elev, același fel de document, perioada care se suprapune (sau aceeași lună, dacă lipsește perioada).
+   Paginile se copiază aici (cu aceleași colțuri și același filtru); în Scan nu se modifică nimic. */
+const LUNI_AN=['Ianuarie','Februarie','Martie','Aprilie','Mai','Iunie','Iulie','August','Septembrie','Octombrie','Noiembrie','Decembrie'];
+const tipDinScan=t=>/adeverin|scutire|medical/i.test(t||'')?'Scutire':/cerere/i.test(t||'')?'Cerere':'Alte documente';
+const lunaDinIso=s=>{const m=String(s||'').match(/^\d{4}-(\d{2})/);return m?LUNI_AN[+m[1]-1]:''};
+function lunaScanDoc(sd){return lunaDinIso(sd.perDe)||lunaDinIso(sd.luna)||lunaDinIso(sd.data)}
+function perScanDoc(sd){const a=zzll(sd.perDe),b=zzll(sd.perPana);return !a?'':(!b||a===b?a:`${a}–${b}`)}
+function candidatiScan(sd,elevId,folosite){
+  const tip=tipDinScan(sd.tip),de=sd.perDe||'',pana=sd.perPana||sd.perDe||'';
+  return S.docs.filter(d=>d.elevId===elevId&&d.tip===tip&&!d.dinScanDoc&&!d.pagini.length&&!folosite.has(d.id)&&
+    (de&&d.start?(de<=(d.end||d.start)&&d.start<=pana):d.luna===lunaScanDoc(sd)))
+    .sort((a,b)=>((b.start===de)-(a.start===de))||((b.end===pana)-(a.end===pana)));
+}
+const descDoc=d=>`${d.tip} ${String(d.nr||'').trim()||'fără nr.'} · ${perioadaScan(d)||d.luna}${num(d.ore)?' · '+oreTxt(num(d.ore)):''}`;
+async function aduDinScan(){
+  const m=Scaner.modal('<h3>Adu din Scan</h3><div id="asCorp"><p>Mă conectez la contul Google…</p></div>');
+  const corp=m.el.querySelector('#asCorp');
+  try{await fbInit()}catch(e){corp.innerHTML='<p>⚠ Laptopul are nevoie de internet ca să citească documentele din Scan.</p><div class="act"><button class="sc-btn sec" data-x>Închide</button></div>';corp.querySelector('[data-x]').onclick=m.inchide;return}
+  if(!FB.user){
+    corp.innerHTML='<p>Intră <b>o singură dată</b> cu contul Google pe care îl folosești în aplicația Scan.</p><div class="act"><button class="sc-btn sec" data-x>Renunță</button><button class="sc-btn" onclick="telConectare()">Conectează-te cu Google</button></div>';
+    corp.querySelector('[data-x]').onclick=m.inchide;
+    await new Promise(res=>{telAsteaptaCont=res});
+    if(!m.el.isConnected)return;
+  }
+  corp.innerHTML='<p>Citesc documentele din Scan…</p>';
+  const col=FB.db.collection('utilizatori').doc(FB.user.uid).collection('date');
+  let scanDocs=[];
+  try{const snap=await col.where('k','==','scand').get();
+    snap.forEach(x=>{const v=x.data();if(v.sters||!v.d)return;try{const d=JSON.parse(v.d);if(d&&d.id&&(d.pagini||[]).length)scanDocs.push(d)}catch(e){}})}
+  catch(e){corp.innerHTML=`<p>⚠ Nu am putut citi din cont (${esc(e.code||e.message)}).</p><div class="act"><button class="sc-btn sec" data-x>Închide</button></div>`;corp.querySelector('[data-x]').onclick=m.inchide;return}
+  const legate=new Set(S.docs.map(d=>d.dinScanDoc).filter(Boolean));
+  const elevDupaNume=n=>S.elevi.find(e=>normN(e.nume)===normN(n));
+  const folosite=new Set(),items=[];let deja=0,altii=0;
+  scanDocs.sort((a,b)=>(a.perDe||a.data||'').localeCompare(b.perDe||b.data||''));
+  for(const sd of scanDocs){
+    if(legate.has(sd.id)){deja++;continue}
+    const e=elevDupaNume(sd.elev);if(!e){altii++;continue}    // alți elevi (ex. scutiri EFS de la alte clase)
+    const c=candidatiScan(sd,e.id,folosite);if(c.length)folosite.add(c[0].id);
+    items.push({sd,e,c,tinta:c.length?c[0].id:'nou',bif:c.length>0});
+  }
+  const ordine=it=>it.c.length===1?0:it.c.length>1?1:2;
+  items.sort((a,b)=>ordine(a)-ordine(b)||a.e.nume.localeCompare(b.e.nume,'ro'));
+  if(!items.length){corp.innerHTML=`<p>Nu am găsit documente noi în Scan pentru elevii clasei ${esc(S.settings.clasa)}.${deja?` ${deja} sunt deja aduse.`:''}</p><div class="act"><button class="sc-btn sec" data-x>Închide</button></div>`;corp.querySelector('[data-x]').onclick=m.inchide;return}
+  const n1=items.filter(i=>i.c.length===1).length,n2=items.filter(i=>i.c.length>1).length,n0=items.filter(i=>!i.c.length).length;
+  corp.innerHTML=`<p class="sc-muted" style="font-size:13.5px">Am găsit în Scan <b>${items.length}</b> documente ale elevilor din ${esc(S.settings.clasa)}: <b>${n1}</b> potrivite sigur, <b>${n2}</b> cu mai multe variante, <b>${n0}</b> care nu sunt în jurnal.${deja?` (${deja} aduse deja.)`:''} Verifică și apasă <b>Adu bifatele</b>. În Scan nu se schimbă nimic.</p>
+    ${items.map((it,i)=>`<div class="sc-optiune" style="${it.c.length>1?'border-color:#E9B949;background:#FFF8E6':''}"><input type="checkbox" data-i="${i}" ${it.bif?'checked':''}><div style="flex:1;min-width:0">
+      <b>${it.c.length===1?'✓':it.c.length>1?'❓':'＋'} ${esc(it.e.nume)}</b><small>${esc(it.sd.tip||'')}${perScanDoc(it.sd)?' · '+esc(perScanDoc(it.sd)):''} · ${(it.sd.pagini||[]).length} pag.${it.sd.obs?' · '+esc(it.sd.obs):''}</small>
+      <select data-t="${i}" style="margin-top:6px;width:100%;font-size:14px;padding:6px">${it.c.map(d=>`<option value="${d.id}">→ ${esc(descDoc(d))}</option>`).join('')}
+        <option value="nou" ${it.c.length?'':'selected'}>＋ Adaugă în jurnal ca document nou (${esc(tipDinScan(it.sd.tip))}, ${esc(lunaScanDoc(it.sd)||'luna?')})</option></select></div></div>`).join('')}
+    <div class="act"><button class="sc-btn sec" data-x>Renunță</button><button class="sc-btn" data-ok>Adu bifatele</button></div>`;
+  corp.querySelector('[data-x]').onclick=m.inchide;
+  corp.querySelectorAll('select[data-t]').forEach(s=>{s.onchange=()=>{items[+s.dataset.t].tinta=s.value;corp.querySelector(`[data-i="${s.dataset.t}"]`).checked=true}});
+  corp.querySelector('[data-ok]').onclick=async()=>{
+    const alese=items.filter((it,i)=>corp.querySelector(`[data-i="${i}"]`).checked);
+    if(!alese.length){Scaner.toast('Nu ai bifat nimic');return}
+    // aceeași țintă aleasă de două ori → nu
+    const t=alese.filter(it=>it.tinta!=='nou').map(it=>it.tinta);if(new Set(t).size!==t.length){Scaner.toast('Ai ales același rând din jurnal pentru două documente.',4000);return}
+    m.inchide();let ok=0,pag=0,noi=0;const erori=[];
+    try{
+      for(let k=0;k<alese.length;k++){const it=alese[k];
+        await Scaner.lucreaza(true,`Aduc documentul ${k+1} din ${alese.length}…`);
+        try{
+          let d=it.tinta==='nou'?null:S.docs.find(x=>x.id===it.tinta);
+          if(!d){const de=it.sd.perDe||'',pana=it.sd.perPana||de;
+            d={id:uid(),elevId:it.e.id,luna:lunaScanDoc(it.sd)||S.settings.lunaCurenta,tip:tipDinScan(it.sd.tip),nr:'',start:de,end:pana,ore:0,pagini:[],trimis:[]};
+            S.docs.push(d);noi++}
+          for(const pid of it.sd.pagini){
+            const ps=await col.doc('scanp_'+pid).get();if(!ps.exists)continue;const x=ps.data();if(x.sters)continue;
+            const par=JSON.parse(x.d||'{}'),n=x.n||1;
+            const parti=await Promise.all(Array.from({length:n},(_,j)=>col.doc(`scanb_${pid}_${j}`).get()));
+            if(parti.some(p=>!p.exists))continue;
+            const orig=Scaner.dataURLInBlob('data:image/jpeg;base64,'+parti.map(p=>p.data().s).join(''));
+            const pg={id:Scaner.uid(),docId:d.id,creat:Date.now(),orig,ow:par.ow,oh:par.oh,colturi:par.colturi||Scaner.COLTURI_TOT,sigur:par.sigur!==false,filtru:par.filtru||'original',rot:par.rot||0,mesaj:par.mesaj||null,dinScan:pid};
+            await Scaner.proceseaza(pg,null,SETARI_SCAN);await SDB.put(pg);d.pagini.push(pg.id);pag++;
+          }
+          d.dinScanDoc=it.sd.id;uitaThumb(d.id);save(true);ok++;
+        }catch(e){erori.push(it.e.nume+': '+e.message)}
+      }
+    }finally{await Scaner.lucreaza(false)}
+    render();
+    toast(`Adus din Scan: ${ok} documente, ${pag} pagini${noi?` (${noi} noi în jurnal — completează nr. și orele)`:''}`);
+    if(erori.length)alert('Nu am putut aduce:\n'+erori.join('\n'));
+  };
 }
 
 render();
