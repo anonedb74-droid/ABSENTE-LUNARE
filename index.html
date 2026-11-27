@@ -319,7 +319,7 @@ function rDocumente(el){
   const nume=id=>(S.elevi.find(e=>e.id===id)||{nume:'(elev șters)'}).nume;
   const fd=s=>s?new Date(s).toLocaleDateString('ro-RO'):'';
   const ed=editId?S.docs.find(d=>d.id===editId):null;if(!ed)editId=null;
-  el.innerHTML=`<div class="card noprint" id="dForm" ${ed?'style="border:2px solid var(--pri)"':''}><h2>${ed?'Modifică documentul':'Înregistrează un document'}</h2>
+  el.innerHTML=`<div class="card noprint" id="dForm" ${ed?'style="border:2px solid var(--pri)"':''}><h2>${ed?'Modifică documentul':'Înregistrează un document'}</h2>${ed?'':'<div id="inboxBox"></div>'}
     <div class="form">
       <label>Elev<select id="dE">${opts}</select></label>
       <label>Luna${lunaSel('dL',docFilter.luna||lunaAzi())}</label>
@@ -346,12 +346,12 @@ function rDocumente(el){
     f.querySelector('#dCancel').onclick=()=>{editId=null;render()};}
   el.querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>{editId=b.dataset.ed;render();document.getElementById('dForm').scrollIntoView({behavior:'smooth'})});
   {const b=el.querySelector('#dScan');if(b)b.onclick=aduDinScan}
-  el.querySelector('#dAdd').onclick=()=>{
+  el.querySelector('#dAdd').onclick=async()=>{
     const d={id:ed?ed.id:uid(),elevId:el.querySelector('#dE').value,luna:el.querySelector('#dL').value,tip:el.querySelector('#dT').value,
       nr:el.querySelector('#dN').value.trim(),start:el.querySelector('#dS').value,end:el.querySelector('#dF').value,ore:num(el.querySelector('#dO').value)};
     if(!d.start&&d.end)d.start=d.end;if(d.start&&!d.end)d.end=d.start;
     if(d.start&&d.end&&d.end<d.start){el.querySelector('#dMsg').innerHTML='<div class="alert bad">Data de sfârșit e înaintea celei de început.</div>';return}
-    if(ed){d.pagini=ed.pagini||[];d.trimis=ed.trimis||[];if(ed.dinScanDoc)d.dinScanDoc=ed.dinScanDoc;S.docs[S.docs.findIndex(x=>x.id===ed.id)]=d;editId=null}else{d.pagini=[];d.trimis=[];S.docs.push(d)}save();
+    if(ed){d.pagini=ed.pagini||[];d.trimis=ed.trimis||[];if(ed.dinScanDoc)d.dinScanDoc=ed.dinScanDoc;S.docs[S.docs.findIndex(x=>x.id===ed.id)]=d;editId=null}else{d.pagini=[];d.trimis=[];S.docs.push(d);if(await ataseazaInbox(d))uitaThumb(d.id)}save();
     let warn='';
     if(d.tip==='Cerere'){const c=cereriAn(d.elevId),L2=S.settings.limitaCereri;if(c>L2)warn=`<div class="alert bad">Atenție: elevul are acum ${oreTxt(c)} motivate pe cereri în acest an școlar (limita ${L2}).</div>`;else if(c>=L2*0.75)warn=`<div class="alert warn">Elevul are ${oreTxt(c)} pe cereri în acest an școlar; mai poate motiva ${oreTxt(L2-c)}.</div>`}
     const keepE=d.elevId,keepL=d.luna;render();
@@ -1122,7 +1122,7 @@ function rFisaElev(el){
 }
 // după fiecare afișare: miniaturile scanărilor și bara de trimitere
 const renderBaza=render;
-render=function(){renderBaza();incarcaThumbs();actualizeazaSelbar()};
+render=function(){renderBaza();incarcaThumbs();actualizeazaSelbar();if(view==='documente'){renderInbox();pornesteInbox()}else opresteInbox()};
 
 /* ---------- LEGĂTURA CU APLICAȚIA „SCANARE DOCUMENTE” (fotografiezi pe telefon → apare aici) ----------
    Scan urcă poza originală în contul tău Google (Firebase, același proiect ca la CONDUCERE).
@@ -1143,7 +1143,7 @@ function fbInit(){
     firebase.initializeApp(FIREBASE_CONFIG);FB.auth=firebase.auth();FB.db=firebase.firestore();
     FB.auth.getRedirectResult().catch(()=>{});
     await new Promise(r=>{const u=FB.auth.onAuthStateChanged(x=>{FB.user=x;u();r()})});
-    FB.auth.onAuthStateChanged(x=>{FB.user=x;if(x&&telAsteaptaCont){const f=telAsteaptaCont;telAsteaptaCont=null;f()}if(view==='setari'&&!document.querySelector('.sc-ed'))render()});
+    FB.auth.onAuthStateChanged(x=>{FB.user=x;if(x&&telAsteaptaCont){const f=telAsteaptaCont;telAsteaptaCont=null;f()}if(view==='setari'&&!document.querySelector('.sc-ed'))render();if(x&&view==='documente')pornesteInbox()});
   })().catch(e=>{FB.gata=null;throw e});
   return FB.gata;
 }
@@ -1158,6 +1158,7 @@ function telConectare(){
 }
 function telDeconectare(){if(FB.auth)FB.auth.signOut().then(()=>{toast('Deconectat');render()})}
 async function dinTelefon(ctrl){
+  opresteInbox();   // nu ascult de două ori aceeași poză
   ctrl.stare('Mă conectez la contul Google…');
   try{await fbInit()}catch(e){ctrl.stare('⚠ Nu mă pot conecta: laptopul are nevoie de internet. Apasă „Oprește” și încearcă din nou.');return null}
   if(!FB.user){
@@ -1166,8 +1167,8 @@ async function dinTelefon(ctrl){
   }
   return ascultaTelefon(ctrl);
 }
-function ascultaTelefon(ctrl){
-  const start=Date.now()-10*60*1000;   // iau și pozele făcute cu cel mult 10 minute înainte să apeși butonul
+function ascultaTelefon(ctrl,deLa){
+  const start=deLa||Date.now()-10*60*1000;   // iau și pozele făcute cu cel mult 10 minute înainte să apeși butonul
   const vazute=new Set();let activ=true,lant=Promise.resolve(),primite=0;
   const col=FB.db.collection('utilizatori').doc(FB.user.uid).collection('date');
   const text=()=>`<b>Aștept poza de pe telefon.</b> Deschide <b>Scan</b> pe iPhone și fotografiază documentul — nu e nevoie să-l salvezi acolo.${primite?` <b>Primite: ${primite}.</b> Poți face încă o pagină sau apeși Oprește.`:''}<br><small style="color:#667180">Cont: ${esc(FB.user.email||'')}</small>`;
@@ -1291,6 +1292,63 @@ async function aduDinScan(){
     toast(`Adus din Scan: ${ok} documente, ${pag} pagini${noi?` (${noi} noi în jurnal — completează nr. și orele)`:''}`);
     if(erori.length)alert('Nu am putut aduce:\n'+erori.join('\n'));
   };
+}
+
+/* ---------- PRIMITE DE PE TELEFON: fotografiezi în Scan (fără să salvezi) → apare la „Înregistrează un document” ----------
+   Cât timp ești la „Documente”, aplicația ascultă contul. Poza vine aici, mare, lângă formular;
+   treci datele de pe ea și apeși „Adaugă” — paginile bifate se atașează documentului nou.
+   Pozele primite stau în IndexedDB (docId „__inbox”) până le atașezi, deci nu se pierd la închidere. */
+let INBOX=[],inboxStop=null,inboxStare='',inboxCur=0;const INSEL=new Set(),INURL=new Map();
+const urlPg=p=>{const k=p.id+':'+(p.v||0);if(!INURL.has(k))INURL.set(k,URL.createObjectURL(p.final));return INURL.get(k)};
+(async()=>{try{const ids=await SDB.keysDoc('__inbox');for(const id of ids){const p=await SDB.get(id);if(p){INBOX.push(p);INSEL.add(p.id)}}
+  INBOX.sort((a,b)=>a.creat-b.creat);if(INBOX.length&&view==='documente')renderInbox()}catch(e){}})();
+async function pornesteInbox(){
+  if(inboxStop||document.hidden||document.querySelector('.sc-ed'))return;
+  inboxStop='pornesc';
+  try{await fbInit()}catch(e){inboxStop=null;inboxStare='fara-net';renderInbox();return}
+  if(!FB.user){inboxStop=null;inboxStare='neconectat';renderInbox();return}
+  if(view!=='documente'||document.hidden){inboxStop=null;return}
+  inboxStare='asculta';
+  inboxStop=ascultaTelefon({stare:()=>{},adauga:async pg=>{
+    pg.docId='__inbox';await SDB.put(pg);INBOX.push(pg);INSEL.add(pg.id);inboxCur=INBOX.length-1;
+    toast('📲 Document nou de pe telefon');renderInbox();
+  }},Date.now()-2*60*1000);
+  renderInbox();
+}
+function opresteInbox(){if(typeof inboxStop==='function')inboxStop();inboxStop=null}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)opresteInbox();else if(view==='documente')pornesteInbox()});
+function renderInbox(){
+  const box=document.getElementById('inboxBox');if(!box)return;
+  if(!INBOX.length){
+    box.innerHTML=inboxStare==='neconectat'?`<div class="alert info">Ca documentele fotografiate cu Scan pe telefon să apară aici, intră o dată cu contul Google din Scan: <button class="btn sec" style="padding:4px 10px" onclick="telConectare()">Conectează-te cu Google</button></div>`
+      :inboxStare==='asculta'?`<div class="alert info">📲 Fotografiază documentul cu <b>Scan</b> pe telefon (fără să-l salvezi acolo) — apare aici și treci datele de pe el.</div>`:'';
+    return;
+  }
+  inboxCur=Math.min(inboxCur,INBOX.length-1);const p=INBOX[inboxCur],nb=INBOX.filter(x=>INSEL.has(x.id)).length;
+  box.innerHTML=`<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;margin-bottom:12px;padding:10px;border:2px solid #D9822B;border-radius:10px;background:#fff8f1">
+    <a href="${urlPg(p)}" target="_blank" title="Deschide mare"><img src="${urlPg(p)}" alt="" style="max-height:440px;max-width:min(100%,340px);border:1px solid var(--line);border-radius:6px;background:#fff;display:block"></a>
+    <div style="flex:1;min-width:220px">
+      <b>📲 Primit de pe telefon: ${INBOX.length===1?'1 pagină':INBOX.length+' pagini'}</b>
+      <p class="muted" style="margin:4px 0 8px">Treci datele de pe document în formularul de mai jos și apasă <b>Adaugă</b> — paginile bifate (${nb}) se atașează. Dacă documentul are mai multe pagini, fotografiază-le pe toate înainte.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${INBOX.map((x,i)=>`<div style="text-align:center"><img src="${urlPg(x)}" data-ic="${i}" style="width:54px;height:72px;object-fit:cover;border-radius:5px;cursor:pointer;border:2px solid ${i===inboxCur?'#D9822B':'var(--line)'}"><br>
+        <input type="checkbox" class="selchk" data-ib="${x.id}" ${INSEL.has(x.id)?'checked':''} title="Se atașează"> <button class="btn del" data-ix="${x.id}" title="Șterge poza" style="padding:0 6px">✕</button></div>`).join('')}</div>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="ibEd">✎ Corectează (colțuri, filtru, rotire)</button></div>
+    </div></div>`;
+  box.querySelectorAll('[data-ic]').forEach(i=>i.onclick=()=>{inboxCur=+i.dataset.ic;renderInbox()});
+  box.querySelectorAll('[data-ib]').forEach(c=>c.onchange=()=>{c.checked?INSEL.add(c.dataset.ib):INSEL.delete(c.dataset.ib);renderInbox()});
+  box.querySelectorAll('[data-ix]').forEach(b=>b.onclick=async()=>{if(!confirm('Ștergi această poză?'))return;await SDB.del(b.dataset.ix);INBOX=INBOX.filter(x=>x.id!==b.dataset.ix);INSEL.delete(b.dataset.ix);renderInbox()});
+  box.querySelector('#ibEd').onclick=()=>{opresteInbox();
+    Scaner.editor({titlu:'Primite de pe telefon',subtitlu:'Corectează, apoi apasă Gata',pagini:INBOX.slice(),setari:SETARI_SCAN,
+      salveaza:async pg=>{pg.docId='__inbox';await SDB.put(pg);if(!INBOX.some(x=>x.id===pg.id)){INBOX.push(pg);INSEL.add(pg.id)}},
+      sterge:async pg=>{await SDB.del(pg.id);INBOX=INBOX.filter(x=>x.id!==pg.id);INSEL.delete(pg.id)},
+      ordine:async P=>{INBOX=P.slice()},
+      laInchidere:()=>{renderInbox();pornesteInbox()}})};
+}
+// la „Adaugă”: paginile bifate trec la documentul nou
+async function ataseazaInbox(d){
+  const ps=INBOX.filter(x=>INSEL.has(x.id));if(!ps.length)return 0;
+  for(const p of ps){p.docId=d.id;await SDB.put(p);d.pagini.push(p.id);INSEL.delete(p.id)}
+  INBOX=INBOX.filter(x=>!ps.includes(x));inboxCur=0;save(true);return ps.length;
 }
 
 render();
