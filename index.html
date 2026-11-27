@@ -627,6 +627,9 @@ function rSetari(el){
     <p class="muted">Datele stau doar în browserul acesta. Exportă des. „Backup în Drive” face un fișier JSON cu tot, <b>inclusiv documentele scanate</b>: apeși <b>Trimite</b> și alegi <b>Drive</b>. Fișierul Excel îl poți deschide oricând; fișierul JSON îl folosești ca să muți datele pe alt calculator/tabletă (Import).</p>
     <div class="row"><button class="btn" onclick="exportXlsx()">Export Excel (.xlsx)</button><button class="btn sec" onclick="exportJson()">☁ Backup în Drive (JSON, cu scanările)</button>
     <label class="btn sec">Import JSON<input type="file" id="imp" accept=".json,application/json" class="hide"></label></div></div>
+  <div class="card"><h2>Legătura cu aplicația Scan (telefonul)</h2>
+    <p class="muted">Fotografiezi documentul cu Scan pe iPhone și poza apare aici, la documentul deschis (butonul <b>📲 De pe telefon</b> din scaner). Folosește același cont Google ca în Scan.</p>
+    <div class="row">${FB.user?`<span>Conectat: <b>${esc(FB.user.email||'')}</b></span><button class="btn sec" onclick="telDeconectare()">Deconectează</button>`:`<span class="muted">Neconectat.</span><button class="btn" id="tCon">Conectează-te cu Google</button>`}</div></div>
   <div class="card"><h2>Adaugă date din fișier</h2>
     <p class="muted">Pentru fișierele pregătite de Claude (de ex. „Date septembrie pentru aplicatie.json”). Datele se <b>adaugă</b> peste cele existente: absențele lunii din fișier se completează, documentele noi se adaugă, iar cele cu același nr. de înregistrare se actualizează. Nu se șterge nimic.</p>
     <label class="btn">Alege fișierul…<input type="file" id="merge" accept=".json,application/json" class="hide"></label><div id="mMsg"></div>
@@ -642,6 +645,7 @@ function rSetari(el){
   <div class="card"><h2>An școlar nou</h2><p class="muted">Șterge absențele și documentele, dar păstrează elevii și setările. Fă întâi un export!</p>
     <button class="btn del" id="reset" style="padding:8px 14px">Golește absențele și documentele</button></div>`;
   el.querySelectorAll('[data-s]').forEach(i=>i.onchange=()=>{const k=i.dataset.s;s[k]=i.type==='number'?Math.max(1,num(i.value)):i.value.trim();save();renderNav()});
+  {const tc=el.querySelector('#tCon');if(tc){fbInit().catch(()=>{});tc.onclick=()=>{if(FB.auth)telConectare();else fbInit().then(()=>{toast('Apasă din nou pe buton')}).catch(()=>alert('Ai nevoie de internet pentru conectare.'))}}}
   el.querySelector('#merge').onchange=ev=>{const f=ev.target.files[0];if(!f)return;const r=new FileReader();
     r.onload=()=>{try{const d=JSON.parse(r.result);if(d.tip!=='completare-absente')throw new Error('nu e un fișier de completare (pentru backup complet folosește „Import JSON”)');
       const res=mergeData(d);save();render();document.getElementById('mMsg').innerHTML=`<div class="alert ok">Gata! Absențe completate la ${res.abs} elevi, ${res.add} documente adăugate, ${res.upd} actualizate.</div>`+(res.miss.length?`<div class="alert warn">Nu am găsit în listă: ${res.miss.map(esc).join(', ')}</div>`:'')}
@@ -1020,6 +1024,7 @@ async function deschideScanare(id){
     sterge:async pg=>{await SDB.del(pg.id);d.pagini=d.pagini.filter(x=>x!==pg.id);if(!d.pagini.length)SEL.delete(d.id);save(true);uitaThumb(d.id)},
     ordine:async P=>{d.pagini=P.map(p=>p.id);save(true);uitaThumb(d.id)},
     trimite:()=>{if(d.pagini.length)deschideTrimite([d.id]);else Scaner.toast('Scanează întâi documentul')},
+    dinTelefon:ctrl=>dinTelefon(ctrl),
     laInchidere:()=>{render();window.scrollTo(0,y)}});
 }
 /* ---------- TRIMITERE (WhatsApp, Drive, YourCatalog — meniul de partajare al iPhone-ului) ---------- */
@@ -1117,6 +1122,88 @@ function rFisaElev(el){
 // după fiecare afișare: miniaturile scanărilor și bara de trimitere
 const renderBaza=render;
 render=function(){renderBaza();incarcaThumbs();actualizeazaSelbar()};
+
+/* ---------- LEGĂTURA CU APLICAȚIA „SCANARE DOCUMENTE” (fotografiezi pe telefon → apare aici) ----------
+   Scan urcă poza originală în contul tău Google (Firebase, același proiect ca la CONDUCERE).
+   Aici, cu același cont, aștept pozele NESALVATE făcute în Scan (pagini „__draft”), le aduc,
+   le prelucrez cu același scanner.js și le atașez documentului deschis. Apoi le șterg din Scan,
+   ca să nu rămână acolo. Documentele salvate în Scan nu se ating niciodată. */
+const FIREBASE_CONFIG={apiKey:"AIzaSyD1-HQQntx3v66fERfjxFZverIEvCYIpQ4",authDomain:"scoala-soferi-9a750.firebaseapp.com",projectId:"scoala-soferi-9a750",
+  storageBucket:"scoala-soferi-9a750.firebasestorage.app",messagingSenderId:"969178093301",appId:"1:969178093301:web:04ea77974b0248b61797bc"};
+const FB={auth:null,db:null,user:null,gata:null};
+let telAsteaptaCont=null;
+function incarcaScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('fără internet'));document.head.appendChild(s)})}
+function fbInit(){
+  if(FB.gata)return FB.gata;
+  FB.gata=(async()=>{
+    const b='https://www.gstatic.com/firebasejs/10.12.2/';
+    await incarcaScript(b+'firebase-app-compat.js');
+    await Promise.all([incarcaScript(b+'firebase-auth-compat.js'),incarcaScript(b+'firebase-firestore-compat.js')]);
+    firebase.initializeApp(FIREBASE_CONFIG);FB.auth=firebase.auth();FB.db=firebase.firestore();
+    FB.auth.getRedirectResult().catch(()=>{});
+    await new Promise(r=>{const u=FB.auth.onAuthStateChanged(x=>{FB.user=x;u();r()})});
+    FB.auth.onAuthStateChanged(x=>{FB.user=x;if(x&&telAsteaptaCont){const f=telAsteaptaCont;telAsteaptaCont=null;f()}if(view==='setari'&&!document.querySelector('.sc-ed'))render()});
+  })().catch(e=>{FB.gata=null;throw e});
+  return FB.gata;
+}
+// trebuie apelat direct dintr-o apăsare de buton (altfel browserul blochează fereastra Google)
+function telConectare(){
+  if(!FB.auth){Scaner.toast('Mai așteaptă o clipă…');return}
+  const p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});
+  FB.auth.signInWithPopup(p).catch(e=>{
+    if(['auth/popup-blocked','auth/operation-not-supported-in-this-environment','auth/web-storage-unsupported'].includes(e.code))return FB.auth.signInWithRedirect(p);
+    if(e.code!=='auth/popup-closed-by-user'&&e.code!=='auth/cancelled-popup-request')Scaner.toast('Nu am putut intra în cont ('+(e.code||e.message)+').',4500);
+  });
+}
+function telDeconectare(){if(FB.auth)FB.auth.signOut().then(()=>{toast('Deconectat');render()})}
+async function dinTelefon(ctrl){
+  ctrl.stare('Mă conectez la contul Google…');
+  try{await fbInit()}catch(e){ctrl.stare('⚠ Nu mă pot conecta: laptopul are nevoie de internet. Apasă „Oprește” și încearcă din nou.');return null}
+  if(!FB.user){
+    ctrl.stare('Intră <b>o singură dată</b> cu contul Google pe care îl folosești în aplicația Scan:<br><button class="sc-btn mic" style="margin-top:6px" onclick="telConectare()">Conectează-te cu Google</button>');
+    await new Promise(res=>{telAsteaptaCont=res});
+  }
+  return ascultaTelefon(ctrl);
+}
+function ascultaTelefon(ctrl){
+  const start=Date.now()-10*60*1000;   // iau și pozele făcute cu cel mult 10 minute înainte să apeși butonul
+  const vazute=new Set();let activ=true,lant=Promise.resolve(),primite=0;
+  const col=FB.db.collection('utilizatori').doc(FB.user.uid).collection('date');
+  const text=()=>`<b>Aștept poza de pe telefon.</b> Deschide <b>Scan</b> pe iPhone și fotografiază documentul — nu e nevoie să-l salvezi acolo.${primite?` <b>Primite: ${primite}.</b> Poți face încă o pagină sau apeși Oprește.`:''}<br><small style="color:#667180">Cont: ${esc(FB.user.email||'')}</small>`;
+  ctrl.stare(text());
+  const unsub=col.where('k','==','scanp').onSnapshot(snap=>{
+    const noi=[];
+    for(const c of snap.docChanges()){
+      if(c.type==='removed')continue;const x=c.doc.data();
+      if(x.sters||vazute.has(x.id)||(x.m||0)<start)continue;
+      let par;try{par=JSON.parse(x.d)}catch(e){continue}
+      if(par.docId!=='__draft')continue;
+      vazute.add(x.id);noi.push({x,par});
+    }
+    noi.sort((a,b)=>(a.par.creat||0)-(b.par.creat||0));
+    for(const {x,par} of noi)lant=lant.then(async()=>{
+      if(!activ)return;
+      ctrl.stare('📲 Primesc poza de pe telefon…');
+      try{await importaDinScan(col,x,par,ctrl);primite++}
+      catch(e){vazute.delete(x.id);Scaner.toast('Nu am putut aduce poza: '+e.message,4500)}
+      if(activ)ctrl.stare(text());
+    });
+  },e=>ctrl.stare('⚠ Nu mă pot conecta la cont ('+esc(e.code||e.message)+'). Verifică internetul.'));
+  return ()=>{activ=false;unsub()};
+}
+async function importaDinScan(col,x,par,ctrl){
+  const n=x.n||1;
+  const parti=await Promise.all(Array.from({length:n},(_,j)=>col.doc(`scanb_${x.id}_${j}`).get()));
+  if(parti.some(p=>!p.exists))throw new Error('poza nu a ajuns întreagă');
+  const orig=Scaner.dataURLInBlob('data:image/jpeg;base64,'+parti.map(p=>p.data().s).join(''));
+  // aceleași colțuri și același filtru găsite pe telefon; le poți corecta aici
+  const pg={id:Scaner.uid(),creat:Date.now(),orig,ow:par.ow,oh:par.oh,colturi:par.colturi,sigur:par.sigur!==false,filtru:par.filtru||'original',rot:par.rot||0,mesaj:par.mesaj||null,dinScan:x.id};
+  await Scaner.proceseaza(pg,null,SETARI_SCAN);
+  await ctrl.adauga(pg);
+  // o scot din Scan (pagină nesalvată), ca să nu rămână acolo
+  try{const b=FB.db.batch();b.set(col.doc('scanp_'+x.id),{k:'scanp',id:x.id,sters:true,m:Date.now(),dev:'absente-lunare'});
+    for(let j=0;j<n;j++)b.delete(col.doc(`scanb_${x.id}_${j}`));await b.commit()}catch(e){console.warn('stergere din Scan',e)}
+}
 
 render();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){

@@ -1,6 +1,6 @@
 // Service worker pentru Absențe lunare — face aplicația disponibilă offline,
 // oricât timp a trecut de la ultima deschidere cu internet.
-const CACHE_NAME = 'absente-lunare-cache-v16';
+const CACHE_NAME = 'absente-lunare-cache-v17';
 const FILES_DE_CACHE = [
   './',
   './index.html',
@@ -34,6 +34,8 @@ self.addEventListener('activate', (event) => {
 // deschide oricum, chiar și fără nicio conexiune.
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // Google / Firebase (conectarea la Scan) nu trec prin cache
+  if (new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(event.request)
       .then((raspuns) => {
