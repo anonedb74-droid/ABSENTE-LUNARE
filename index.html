@@ -98,7 +98,7 @@ tr.rinc td{background:#fde2e1!important;color:#b71c1c;-webkit-print-color-adjust
 .trim{display:inline-block;font-size:11px;color:var(--ok);font-weight:600;margin-left:4px}
 input.selchk{width:22px;height:22px;accent-color:#D9822B;margin:0}
 #selbar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#1E3348;color:#fff;display:none;align-items:center;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
-#selbar.on{display:flex}#selbar span{flex:1;font-weight:600}
+#selbar.on{display:flex}.salv{display:inline-block;font-size:12px;color:#2E6B3F;background:#E8F3EA;border:1px solid #BFDCC6;border-radius:6px;padding:2px 6px;white-space:nowrap}#selbar span{flex:1;font-weight:600}
 #selbar .btn{background:#D9822B;border-color:#D9822B}#selbar .btn.sec{background:transparent;color:#fff;border-color:rgba(255,255,255,.45)}
 .fe-luna{margin-top:14px;border-bottom:2px solid var(--pri);padding:6px 2px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .fe-luna b{font-size:15px;flex:1}
@@ -131,7 +131,7 @@ input.selchk{width:22px;height:22px;accent-color:#D9822B;margin:0}
   <section id="v-setari"></section>
 </main>
 <div id="toast"></div>
-<div id="selbar"><span id="selnr"></span><button class="btn sec" id="selAnul">Anulează</button><button class="btn" id="selTrimite">📤 Trimite</button></div>
+<div id="selbar"><span id="selnr"></span><button class="btn sec" id="selAnul">Anulează</button><button class="btn sec" id="selDesc">⬇ Descarcă</button><button class="btn" id="selTrimite">📤 Trimite</button></div>
 <script src="scanner.js"></script>
 <script>
 "use strict";
@@ -166,18 +166,70 @@ function seed(){
   };
 }
 let S;
+/* v20: datele se salvează în IndexedDB (baza „absente_date”), care are loc din belșug.
+   localStorage rămâne doar o copie rapidă: el e COMUN tuturor aplicațiilor de pe anonedb74-droid.github.io
+   (Catalog EFS, CONDUCERE, Scan…) și are ~5 MB în total — dacă îl umple alta, Absențe nu mai pierde nimic. */
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){S=null}
-if(!S||!S.elevi){S=seed();save(true)}
-// v16: fiecare document poate avea pagini scanate (pozele stau separat, în IndexedDB) și istoricul trimiterilor
-for(const d of S.docs){d.pagini=d.pagini||[];d.trimis=d.trimis||[]}
-if(!S.settings.limAn){if(S.settings.limitaCereri===20)S.settings.limitaCereri=40;S.settings.limAn=1;save(true)}
+if(!S||!S.elevi)S=seed();
+const DDB={db:null,
+  async open(){if(this.db)return this.db;this.db=await new Promise((res,rej)=>{const r=indexedDB.open('absente_date',1);
+    r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('kv'))r.result.createObjectStore('kv')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});return this.db},
+  async run(mode,fn){const db=await this.open();return new Promise((res,rej)=>{const t=db.transaction('kv',mode);const q=fn(t.objectStore('kv'));let out;
+    if(q)q.onsuccess=()=>{out=q.result};t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error('salvare întreruptă'))})},
+  get(){return DDB.run('readonly',s=>s.get('S'))},
+  put(txt){return DDB.run('readwrite',s=>s.put(txt,'S'))}
+};
+let LS_PLIN=false,DOAR_CITIRE=false,DDB_EROARE=false;
+function normalizeaza(){
+  S.settings=S.settings||{};S.docs=S.docs||[];S.abs=S.abs||{};
+  // v16: fiecare document poate avea pagini scanate (pozele stau separat, în IndexedDB) și istoricul trimiterilor
+  for(const d of S.docs){d.pagini=d.pagini||[];d.trimis=d.trimis||[]}
+  let sch=false;
+  if(!S.settings.limAn){if(S.settings.limitaCereri===20)S.settings.limitaCereri=40;S.settings.limAn=1;sch=true}
+  // v20: documentele vechi, nescanate, nu mai au butonul „Scanează” în jurnal
+  if(!S.settings.v20){for(const d of S.docs)if(!d.pagini.length)d.faraScan=true;S.settings.v20=1;sch=true}
+  return sch;
+}
+async function citesteDinBaza(){let t=null;try{t=await DDB.get()}catch(e){DDB_EROARE=true}
+  if(!t)return null;try{const x=JSON.parse(t);return x&&x.elevi?x:null}catch(e){return null}}
 let view='panou';
 try{view=localStorage.getItem(KEY+'-view')||'panou'}catch(e){}
 
 function save(silent){
-  try{localStorage.setItem(KEY,JSON.stringify(S));if(!silent)toast('Salvat')}
-  catch(e){alert('Nu am putut salva datele în browser: '+e.message)}
+  if(DOAR_CITIRE){alert('Aplicația e deschisă și în altă fereastră, așa că aici nu se salvează nimic.\nApasă „Lucrează aici” în banda de sus sau închide cealaltă fereastră.');return}
+  S._ts=Date.now();const txt=JSON.stringify(S),ts=S._ts;
+  DDB.put(txt).then(()=>{DDB_EROARE=false;if(!silent)toast('Salvat');if(CANAL)CANAL.postMessage({t:'salvat',ts})})
+    .catch(e=>{DDB_EROARE=true;alert('Nu am putut salva datele: '+(e&&e.message||e)+'\nFă imediat „Backup în Drive” din Backup & setări.')});
+  try{localStorage.setItem(KEY,txt);LS_PLIN=false}
+  catch(e){try{localStorage.removeItem(KEY)}catch(_){}
+    if(!LS_PLIN){LS_PLIN=true;console.warn('localStorage plin — datele merg doar în IndexedDB',e)}}
 }
+/* ---------- v20: o singură fereastră care scrie ----------
+   Dacă aplicația e deschisă în două ferestre/file, doar prima salvează. A doua intră pe „doar citire”
+   (vezi datele, se actualizează singure), până apeși „Lucrează aici”. */
+const CANAL=('BroadcastChannel' in window)?new BroadcastChannel('absente-lunare'):null;
+const LACAT='absente-lunare-scriere';
+function tineLacat(opt){return new Promise(res=>{
+  navigator.locks.request(LACAT,opt,lock=>{if(!lock){res(false);return}res(true);return new Promise(()=>{})})
+    .catch(()=>{DOAR_CITIRE=true;bandaCitire();});   // alt geam a luat lacătul („Lucrează aici”)
+})}
+function bandaCitire(){let b=document.getElementById('roBand');
+  if(!DOAR_CITIRE){if(b)b.remove();document.body.style.paddingTop='';return}
+  if(!b){b=document.createElement('div');b.id='roBand';document.body.prepend(b)}
+  b.style.cssText='position:sticky;top:0;z-index:50;background:#8A2D2D;color:#fff;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-weight:600';
+  b.innerHTML='<span style="flex:1;min-width:220px">🔒 Aplicația e deschisă și în altă fereastră. Aici doar te uiți — modificările nu se salvează.</span><button class="btn" id="roIa" style="background:#fff;color:#8A2D2D;border-color:#fff">Lucrează aici</button>';
+  b.querySelector('#roIa').onclick=lucreazaAici;
+}
+async function lucreazaAici(){
+  if(!navigator.locks)return;
+  await tineLacat({steal:true});
+  const x=await citesteDinBaza();if(x){S=x;normalizeaza()}
+  DOAR_CITIRE=false;bandaCitire();if(CANAL)CANAL.postMessage({t:'preluat'});render();toast('Acum lucrezi în fereastra aceasta');
+}
+if(CANAL)CANAL.onmessage=async ev=>{const m=ev.data||{};
+  if(m.t==='salvat'&&DOAR_CITIRE&&(m.ts||0)>(S._ts||0)){const x=await citesteDinBaza();if(x){S=x;normalizeaza();if(!document.querySelector('.sc-ed,.sc-modal'))render()}}
+};
+function blocat(){if(DOAR_CITIRE){alert('Aplicația e deschisă și în altă fereastră. Apasă „Lucrează aici” în banda roșie de sus ca să poți modifica.');return true}return false}
 let tT;function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('on');clearTimeout(tT);tT=setTimeout(()=>t.classList.remove('on'),1400)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function num(v){const n=parseFloat(v);return isFinite(n)?n:0}
@@ -628,6 +680,9 @@ function rSetari(el){
     <p class="muted">Datele stau doar în browserul acesta. Exportă des. „Backup în Drive” face un fișier JSON cu tot, <b>inclusiv documentele scanate</b>: apeși <b>Trimite</b> și alegi <b>Drive</b>. Fișierul Excel îl poți deschide oricând; fișierul JSON îl folosești ca să muți datele pe alt calculator/tabletă (Import).</p>
     <div class="row"><button class="btn" onclick="exportXlsx()">Export Excel (.xlsx)</button><button class="btn sec" onclick="exportJson()">☁ Backup în Drive (JSON, cu scanările)</button>
     <label class="btn sec">Import JSON<input type="file" id="imp" accept=".json,application/json" class="hide"></label></div></div>
+  <div class="card"><h2>Spațiul din browser</h2>
+    <p class="muted">Datele aplicației se salvează în baza ei proprie din browser (IndexedDB), unde e loc din belșug. Memoria rapidă (localStorage) e <b>comună tuturor aplicațiilor</b> de pe anonedb74-droid.github.io și are ~5 MB în total.</p>
+    <div id="spatiu" class="muted">Calculez…</div></div>
   <div class="card"><h2>Legătura cu aplicația Scan (telefonul)</h2>
     <p class="muted">Fotografiezi documentul cu Scan pe iPhone și poza apare aici, la documentul deschis (butonul <b>📲 De pe telefon</b> din scaner). Folosește același cont Google ca în Scan.</p>
     <div class="row">${FB.user?`<span>Conectat: <b>${esc(FB.user.email||'')}</b></span><button class="btn sec" onclick="telDeconectare()">Deconectează</button>`:`<span class="muted">Neconectat.</span><button class="btn" id="tCon">Conectează-te cu Google</button>`}</div></div>
@@ -645,6 +700,7 @@ function rSetari(el){
   </div></div>
   <div class="card"><h2>An școlar nou</h2><p class="muted">Șterge absențele și documentele, dar păstrează elevii și setările. Fă întâi un export!</p>
     <button class="btn del" id="reset" style="padding:8px 14px">Golește absențele și documentele</button></div>`;
+  arataSpatiu(el.querySelector('#spatiu'));
   el.querySelectorAll('[data-s]').forEach(i=>i.onchange=()=>{const k=i.dataset.s;s[k]=i.type==='number'?Math.max(1,num(i.value)):i.value.trim();save();renderNav()});
   {const tc=el.querySelector('#tCon');if(tc){fbInit().catch(()=>{});tc.onclick=()=>{if(FB.auth)telConectare();else fbInit().then(()=>{toast('Apasă din nou pe buton')}).catch(()=>alert('Ai nevoie de internet pentru conectare.'))}}}
   el.querySelector('#merge').onchange=ev=>{const f=ev.target.files[0];if(!f)return;const r=new FileReader();
@@ -661,6 +717,18 @@ function rSetari(el){
   el.querySelector('#reset').onclick=async()=>{if(confirm('Sigur golești toate absențele și documentele?\nSe șterg și toate paginile scanate.')){await stergeScanuri(S.docs.map(d=>d.id));S.abs={};S.docs=[];SEL.clear();save();render()}};
 }
 
+async function arataSpatiu(box){if(!box)return;
+  const kb=n=>n<1024*1024?Math.max(1,Math.round(n/1024))+' KB':(n/1048576).toFixed(1)+' MB';
+  const chei=[];let tot=0;try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i),v=localStorage.getItem(k)||'';const b=(k.length+v.length)*2;tot+=b;chei.push([k,b])}}catch(e){}
+  chei.sort((a,b)=>b[1]-a[1]);
+  let est='';try{if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();est=`Total folosit de site (cu poze): <b>${kb(e.usage||0)}</b> din ${kb(e.quota||0)} disponibili.`}}catch(e){}
+  const date=kb(JSON.stringify(S).length*2);
+  box.innerHTML=`<p style="margin:4px 0">Datele Absențe lunare: <b>${date}</b> ${DDB_EROARE?'<span class="lipsa">— baza nu răspunde!</span>':'— salvate în siguranță ✓'}</p>
+    <p style="margin:4px 0">${est}</p>
+    <p style="margin:4px 0">Memoria rapidă comună: <b>${kb(tot)}</b> din ~5 MB${LS_PLIN?' — <span class="lipsa">plină</span> (nu mai contează pentru Absențe)':''}.</p>
+    ${chei.length?`<details style="margin-top:6px"><summary>Ce ocupă memoria rapidă (cele mai mari)</summary><table style="margin-top:6px"><tbody>${chei.slice(0,10).map(([k,b])=>`<tr><td style="text-align:left">${esc(k)}</td><td>${kb(b)}</td></tr>`).join('')}</tbody></table>
+    <p class="muted" style="margin:6px 0 0">Dacă una dintre ele are câțiva MB, aplicația aceea ține pozele în memoria rapidă — spune-i lui Claude care e.</p></details>`:''}`;
+}
 function normN(n){return String(n||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z]/g,'')}
 function mergeData(d){
   const find=n=>S.elevi.find(e=>normN(e.nume)===normN(n));const miss=new Set();let abs=0,add=0,upd=0;
@@ -1008,7 +1076,9 @@ function numeFisierScan(d){
   const baza=per?`${n} - ${per} - ${tip}`:`${n} - ${tip} - ${d.luna}`;
   return baza.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,' ').trim().slice(0,120);
 }
+function etichetaSalvat(d){return d.salvat?`<span class="salv" title="Salvat pe laptop la ${esc(new Date(d.salvat.la).toLocaleString('ro-RO'))}; pozele au fost șterse din aplicație">📁 salvat pe laptop</span>`:''}
 function celulaScan(d){const n=d.pagini.length;
+  if(!n&&(d.salvat||d.faraScan))return `<td class="noprint scan-c">${etichetaSalvat(d)}</td>`;
   return `<td class="noprint scan-c">${n?`<img data-sth="${d.id}" data-scan="${d.id}" alt="" title="Vezi / corectează scanarea"><span class="nrp">${n} pag.</span>${d.trimis.length?'<span class="trim" title="Trimis">✓</span>':''}`:`<button class="btn scan" data-scan="${d.id}">📷 Scanează</button>`}</td>`}
 function legaScan(el){
   el.querySelectorAll('[data-scan]').forEach(b=>b.onclick=()=>deschideScanare(b.dataset.scan));
@@ -1016,6 +1086,7 @@ function legaScan(el){
 }
 // butonul 📷 de la un document: se deschide scanerul; paginile se atașează direct acestui document (elev + lună + înregistrare)
 async function deschideScanare(id){
+  if(blocat())return;
   const d=S.docs.find(x=>x.id===id);if(!d)return;
   const y=window.scrollY,pagini=await paginiDoc(d);
   Scaner.editor({titlu:`${numeElev(d.elevId)||'Elev'} — ${d.tip}`,
@@ -1047,6 +1118,7 @@ async function construiesteFisiere(ids,format){
   return files;
 }
 function deschideTrimite(ids){
+  if(blocat())return;
   ids=ids.filter(id=>{const d=S.docs.find(x=>x.id===id);return d&&d.pagini.length});if(!ids.length)return;
   const m=Scaner.modal(`<h3>Trimite ${ids.length===1?'documentul':ids.length+' documente'}</h3>
     <label class="sc-optiune"><input type="radio" name="fmt" value="pdf" checked><div><b>PDF — câte unul pe document</b><small>Cel mai bun pentru YourCatalog și WhatsApp.</small></div></label>
@@ -1074,6 +1146,53 @@ function actualizeazaSelbar(){
 }
 document.getElementById('selAnul').onclick=()=>{SEL.clear();render()};
 document.getElementById('selTrimite').onclick=()=>deschideTrimite([...SEL]);
+document.getElementById('selDesc').onclick=()=>deschideDescarca([...SEL]);
+/* ---------- v20: DESCARCĂ pe laptop (fiecare document un fișier separat) + opțional ELIBEREAZĂ ----------
+   „Eliberează” șterge pozele din aplicație după salvare; rândul rămâne cu toate datele și intră în toate
+   calculele (absențe, bursă, fișa elevului), iar la Scan apare „📁 salvat pe laptop”. */
+function deschideDescarca(ids){
+  if(blocat())return;
+  ids=ids.filter(id=>{const d=S.docs.find(x=>x.id===id);return d&&d.pagini.length});if(!ids.length)return;
+  const areFS='showDirectoryPicker' in window&&'showSaveFilePicker' in window&&!/iPhone|iPad|iPod/.test(navigator.userAgent);
+  const el=!!S.settings.elib;
+  const m=Scaner.modal(`<h3>Descarcă ${ids.length===1?'documentul':ids.length+' documente'}</h3>
+    <label class="sc-optiune"><input type="radio" name="dfmt" value="pdf" checked><div><b>PDF — câte un fișier pe document</b><small>Fișiere separate, unul lângă altul. Bun pentru YourCatalog.</small></div></label>
+    <label class="sc-optiune"><input type="radio" name="dfmt" value="unul"><div><b>Un singur PDF cu toate</b><small>Toate paginile, una după alta.</small></div></label>
+    <label class="sc-optiune"><input type="radio" name="dfmt" value="jpeg"><div><b>JPEG — câte o imagine pe pagină</b><small>Dacă platforma cere poze.</small></div></label>
+    <label class="sc-optiune" style="border-color:#BFDCC6;background:#F3FAF4"><input type="checkbox" id="dElib" ${el?'checked':''}><div><b>🧹 După salvare, șterge pozele din aplicație</b><small>Datele documentului rămân și se iau în calcul peste tot. La Scan apare „📁 salvat pe laptop”.</small></div></label>
+    <div class="act"><button class="sc-btn sec" data-x>Renunță</button>${areFS?'<button class="sc-btn sec" data-f>📁 Salvează în folder…</button>':''}<button class="sc-btn" data-d>⬇ Descarcă</button></div>
+    ${areFS?'<p class="sc-muted" style="font-size:13px;margin:8px 0 0">„Descarcă” le pune în <b>Descărcări</b>. „Salvează în folder” te lasă să alegi folderul (data viitoare se deschide în același loc).</p>':''}`);
+  m.el.querySelector('[data-x]').onclick=m.inchide;
+  const pregateste=async()=>{const fmt=m.el.querySelector('input[name=dfmt]:checked').value,elib=m.el.querySelector('#dElib').checked;
+    await Scaner.lucreaza(true,'Pregătesc fișierele…');
+    try{return {fmt,elib,files:await construiesteFisiere(ids,fmt)}}catch(e){Scaner.toast('Eroare: '+e.message,4000);return null}finally{await Scaner.lucreaza(false)}};
+  const dupa=async(r)=>{m.inchide();
+    const la=new Date().toISOString();
+    for(const id of ids){const d=S.docs.find(x=>x.id===id);if(d)d.trimis.push({la,format:r.fmt+'-laptop'})}
+    if(S.settings.elib!==r.elib)S.settings.elib=r.elib;
+    if(r.elib){
+      if(!S.settings.elibOk){
+        await new Promise(z=>setTimeout(z,r.files.length*400+600));
+        if(!confirm(`Verifică acum că cele ${r.files.length===1?'1 fișier e':r.files.length+' fișiere sunt'} pe laptop.\n\nApeși OK → pozele se șterg din aplicație (datele documentelor rămân).\nApeși Anulează → pozele rămân.\n\n(Te întreb doar de data asta.)`)){SEL.clear();save(true);render();return}
+        S.settings.elibOk=1;
+      }
+      await stergeScanuri(ids);
+      for(const id of ids){const d=S.docs.find(x=>x.id===id);if(d){d.pagini=[];d.salvat={la,fisiere:r.files.length}}}
+      toast(ids.length===1?'Salvat · poze șterse':`${ids.length} documente salvate · poze șterse`);
+    }
+    SEL.clear();save(true);render();
+  };
+  m.el.querySelector('[data-d]').onclick=async()=>{const r=await pregateste();if(!r)return;
+    r.files.forEach((f,i)=>setTimeout(()=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.appendChild(a);a.click();a.remove()},i*400));
+    Scaner.toast(r.files.length===1?'Descărcare pornită':`Descarc ${r.files.length} fișiere separate…`,2500);await dupa(r)};
+  if(areFS)m.el.querySelector('[data-f]').onclick=async()=>{const r=await pregateste();if(!r)return;
+    const scrie=async(h,f)=>{const w=await h.createWritable();await w.write(f);await w.close()};
+    try{if(r.files.length===1){const f=r.files[0],ext=(f.name.match(/\.(\w+)$/)||[,'pdf'])[1];
+        const h=await window.showSaveFilePicker({id:'absente',suggestedName:f.name,types:[{description:ext.toUpperCase(),accept:{[f.type||'application/octet-stream']:['.'+ext]}}]});await scrie(h,f);Scaner.toast('Salvat: '+h.name,3000)}
+      else{const dir=await window.showDirectoryPicker({id:'absente',mode:'readwrite'});for(const f of r.files)await scrie(await dir.getFileHandle(f.name,{create:true}),f);Scaner.toast(r.files.length+' fișiere salvate în „'+dir.name+'”',3000)}
+      r.salvatSigur=true;await dupa(r)}
+    catch(e){if(e.name!=='AbortError')Scaner.toast('Nu s-a putut salva: '+e.message,4500)}};
+}
 
 /* ---------- FIȘA ELEVULUI: absențele lui și toate documentele, cu scanările ---------- */
 let feElev='';
@@ -1092,7 +1211,7 @@ function rFisaElev(el){
       ${n?`<img data-sth="${d.id}" data-scan="${d.id}" alt="">`:`<div class="ph" data-scan="${d.id}" title="Scanează">📷</div>`}
       <div class="inf"><b class="${d.tip==='Cerere'?'':''}">${esc(d.tip)}</b>${String(d.nr||'').trim()?` · nr. ${esc(d.nr)}`:' · <span class="lipsa">fără nr.</span>'}
         <div class="l2">${d.start?esc(fd(d.start))+(d.end&&d.end!==d.start?' – '+esc(fd(d.end)):''):'fără perioadă'} · ${num(d.ore)?oreTxt(num(d.ore)):'<span class="lipsa">fără ore</span>'}</div>
-        <div class="l2">${n?`📷 ${n} pag.`:'<span style="color:#D9822B">nescanat</span>'}${ult?` <span class="trim">✓ trimis ${esc(new Date(ult.la).toLocaleDateString('ro-RO').slice(0,5))}</span>`:''}${lp.length?' · <span class="lipsa">incomplet</span>':''}</div></div>
+        <div class="l2">${n?`📷 ${n} pag.`:d.salvat?etichetaSalvat(d):'<span style="color:#D9822B">nescanat</span>'}${ult?` <span class="trim">✓ trimis ${esc(new Date(ult.la).toLocaleDateString('ro-RO').slice(0,5))}</span>`:''}${lp.length?' · <span class="lipsa">incomplet</span>':''}</div></div>
       <button class="btn ${n?'sec':'scan'}" data-scan="${d.id}" style="padding:6px 10px">${n?'Vezi':'📷 Scanează'}</button></div>`};
   el.innerHTML=`<div class="card noprint"><div class="row">
       <button class="btn sec" id="feP" ${ix<=0?'disabled':''} style="padding:7px 12px">‹</button>
@@ -1224,6 +1343,7 @@ function candidatiScan(sd,elevId,folosite){
 }
 const descDoc=d=>`${d.tip} ${String(d.nr||'').trim()||'fără nr.'} · ${perioadaScan(d)||d.luna}${num(d.ore)?' · '+oreTxt(num(d.ore)):''}`;
 async function aduDinScan(){
+  if(blocat())return;
   const m=Scaner.modal('<h3>Adu din Scan</h3><div id="asCorp"><p>Mă conectez la contul Google…</p></div>');
   const corp=m.el.querySelector('#asCorp');
   try{await fbInit()}catch(e){corp.innerHTML='<p>⚠ Laptopul are nevoie de internet ca să citească documentele din Scan.</p><div class="act"><button class="sc-btn sec" data-x>Închide</button></div>';corp.querySelector('[data-x]').onclick=m.inchide;return}
@@ -1303,6 +1423,7 @@ const urlPg=p=>{const k=p.id+':'+(p.v||0);if(!INURL.has(k))INURL.set(k,URL.creat
 (async()=>{try{const ids=await SDB.keysDoc('__inbox');for(const id of ids){const p=await SDB.get(id);if(p){INBOX.push(p);INSEL.add(p.id)}}
   INBOX.sort((a,b)=>a.creat-b.creat);if(INBOX.length&&view==='documente')renderInbox()}catch(e){}})();
 async function pornesteInbox(){
+  if(DOAR_CITIRE)return;
   if(inboxStop||document.hidden||document.querySelector('.sc-ed'))return;
   inboxStop='pornesc';
   try{await fbInit()}catch(e){inboxStop=null;inboxStare='fara-net';renderInbox();return}
@@ -1351,7 +1472,15 @@ async function ataseazaInbox(d){
   INBOX=INBOX.filter(x=>!ps.includes(x));inboxCur=0;save(true);return ps.length;
 }
 
-render();
+async function porneste(){
+  const x=await citesteDinBaza();
+  if(x&&(x._ts||0)>=(S._ts||0))S=x;
+  if(navigator.locks){const am=await tineLacat({ifAvailable:true});if(!am)DOAR_CITIRE=true}
+  const sch=normalizeaza();
+  if(!DOAR_CITIRE&&(sch||!x))save(true);   // la prima pornire v20 datele se copiază în baza nouă
+  bandaCitire();render();
+}
+porneste();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load',()=>navigator.serviceWorker.register('service-worker.js').catch(()=>{}));
 }
